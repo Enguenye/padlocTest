@@ -14,9 +14,16 @@ import {
     RSAEncryptionParams,
     HashParams,
     RSASigningParams,
+    MLDSAKeyParams,
+    MLDSASigningParams,
+    MLDSAPublicKey,
+    MLDSAPrivateKey,
 } from "@padloc/core/src/crypto";
 import { Err, ErrorCode } from "@padloc/core/src/error";
 import SJCLProvider from "@padloc/core/src/sjcl";
+// @noble/post-quantum provides NIST FIPS 204 ML-DSA (CRYSTALS-Dilithium).
+// It runs in any JS environment with no native dependencies.
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa";
 
 const webCrypto = globalThis.crypto && globalThis.crypto.subtle;
 
@@ -281,6 +288,72 @@ export class WebCryptoProvider implements CryptoProvider {
         const p = Object.assign({}, params, { name: params.algorithm });
         const k = await webCrypto.importKey("spki", key, p, false, ["verify"]);
         return await webCrypto.verify(p, k, signature, data);
+    }
+
+    // -------------------------------------------------------------------------
+    // ML-DSA — Post-quantum digital signatures (NIST FIPS 204)
+    // Classical RSA-PSS paths above remain intact for existing keys and peers.
+    // -------------------------------------------------------------------------
+
+    /** Resolve the @noble/post-quantum suite object for the requested variant. */
+    private _mldsaSuite(variant: MLDSAKeyParams["variant"]) {
+        switch (variant) {
+            case "ml-dsa44": return ml_dsa44;
+            case "ml-dsa65": return ml_dsa65;
+            case "ml-dsa87": return ml_dsa87;
+            default:
+                throw new Err(ErrorCode.NOT_SUPPORTED, `Unknown ML-DSA variant: ${variant}`);
+        }
+    }
+
+    /**
+     * Generate a fresh ML-DSA key pair.
+     * The seed is produced by the browser CSPRNG (globalThis.crypto.getRandomValues)
+     * via this.randomBytes, satisfying FIPS 204 §3.1 requirements for a uniform
+     * random 32-byte seed.
+     */
+    async generateMLDSAKey(
+        params: MLDSAKeyParams
+    ): Promise<{ privateKey: MLDSAPrivateKey; publicKey: MLDSAPublicKey }> {
+        const suite = this._mldsaSuite(params.variant);
+        // noble/post-quantum keygen accepts an optional 32-byte seed; if
+        // omitted the library generates its own, but we supply an explicit
+        // seed so the CSPRNG usage is auditable here.
+        const seed = await this.randomBytes(32);
+        const keyPair = suite.keygen(seed);
+        return {
+            privateKey: new Uint8Array(keyPair.secretKey),
+            publicKey: new Uint8Array(keyPair.publicKey),
+        };
+    }
+
+    /**
+     * Sign `data` with an ML-DSA private key.
+     * The optional `context` in `params` (≤255 bytes) domain-separates
+     * different signing operations in the same application.
+     */
+    async signMLDSA(
+        key: MLDSAPrivateKey,
+        data: Uint8Array,
+        params: MLDSASigningParams
+    ): Promise<Uint8Array> {
+        const suite = this._mldsaSuite(params.variant);
+        const sig = suite.sign(key, data, params.context);
+        return new Uint8Array(sig);
+    }
+
+    /**
+     * Verify an ML-DSA signature. Returns true iff the signature is valid.
+     * Any tampered byte in `signature` or `data` causes this to return false.
+     */
+    async verifyMLDSA(
+        key: MLDSAPublicKey,
+        signature: Uint8Array,
+        data: Uint8Array,
+        params: MLDSASigningParams
+    ): Promise<boolean> {
+        const suite = this._mldsaSuite(params.variant);
+        return suite.verify(key, data, signature, params.context);
     }
 }
 

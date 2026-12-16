@@ -1,5 +1,8 @@
 import { Serializable, AsBytes } from "./encoding";
 
+export type MLDSAPublicKey = Uint8Array;
+export type MLDSAPrivateKey = Uint8Array;
+
 // Default number of pbkdf2 iterations
 export const PBKDF2_ITER_DEFAULT = 1e6;
 // Maximum number of pbkdf2 iterations
@@ -51,7 +54,9 @@ export class HMACKeyParams extends Serializable {
 
 export class RSAKeyParams extends Serializable {
     algorithm: "RSA" = "RSA";
-    modulusLength: 2048 = 2048;
+    // 3072 is the recommended minimum for new keys (classical security ≥128-bit equivalent).
+    // 2048 is retained for reading/verifying keys that already exist in the field.
+    modulusLength: 2048 | 3072 = 3072;
     hash: "SHA-256" = "SHA-256";
 
     @AsBytes()
@@ -60,10 +65,45 @@ export class RSAKeyParams extends Serializable {
     validate() {
         return (
             this.algorithm === "RSA" &&
-            this.modulusLength === 2048 &&
+            [2048, 3072].includes(this.modulusLength) &&
             this.hash === "SHA-256" &&
             this.publicExponent instanceof Uint8Array
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ML-DSA (CRYSTALS-Dilithium) — NIST FIPS 204 post-quantum digital signatures
+// ---------------------------------------------------------------------------
+
+/**
+ * Key-generation parameters for ML-DSA-65 (NIST security level 3).
+ * Keys are raw byte arrays produced by @noble/post-quantum ml-dsa.
+ */
+export class MLDSAKeyParams extends Serializable {
+    algorithm: "ML-DSA" = "ML-DSA";
+    /** Variant: ML-DSA-44 (level 2), ML-DSA-65 (level 3), or ML-DSA-87 (level 5). */
+    variant: "ml-dsa44" | "ml-dsa65" | "ml-dsa87" = "ml-dsa65";
+
+    validate() {
+        return this.algorithm === "ML-DSA" && ["ml-dsa44", "ml-dsa65", "ml-dsa87"].includes(this.variant);
+    }
+}
+
+/**
+ * Signing/verification parameters for ML-DSA.
+ * The context byte string is optional (empty by default) and must match between
+ * signer and verifier — it can be used to domain-separate different signing operations.
+ */
+export class MLDSASigningParams extends Serializable {
+    algorithm: "ML-DSA" = "ML-DSA";
+    variant: "ml-dsa44" | "ml-dsa65" | "ml-dsa87" = "ml-dsa65";
+
+    @AsBytes()
+    context: Uint8Array = new Uint8Array(0);
+
+    validate() {
+        return this.algorithm === "ML-DSA" && ["ml-dsa44", "ml-dsa65", "ml-dsa87"].includes(this.variant);
     }
 }
 
@@ -203,4 +243,36 @@ export interface CryptoProvider {
      * Compares two values without leaking timing information that would allow an attacker to guess one of the values
      */
     timingSafeEqual(a: Uint8Array, b: Uint8Array): Promise<boolean>;
+
+    // -------------------------------------------------------------------------
+    // Post-quantum digital signatures (ML-DSA / CRYSTALS-Dilithium, NIST FIPS 204)
+    // These methods are optional — providers that do not yet support PQC will
+    // throw NOT_SUPPORTED.  New code should call these alongside the classical
+    // RSA-PSS path in a hybrid fashion until all peers have been upgraded.
+    // -------------------------------------------------------------------------
+
+    /**
+     * Generates an ML-DSA key pair. Returns raw FIPS 204 key bytes.
+     * Both keys are deterministic expansions of a 32-byte seed generated
+     * internally by the provider using CSPRNG.
+     */
+    generateMLDSAKey?(
+        params: MLDSAKeyParams
+    ): Promise<{ privateKey: MLDSAPrivateKey; publicKey: MLDSAPublicKey }>;
+
+    /**
+     * Signs `data` with the ML-DSA private key. The optional `context` in
+     * `params` domain-separates different signing operations.
+     */
+    signMLDSA?(key: MLDSAPrivateKey, data: Uint8Array, params: MLDSASigningParams): Promise<Uint8Array>;
+
+    /**
+     * Verifies an ML-DSA signature. Returns true iff the signature is valid.
+     */
+    verifyMLDSA?(
+        key: MLDSAPublicKey,
+        signature: Uint8Array,
+        data: Uint8Array,
+        params: MLDSASigningParams
+    ): Promise<boolean>;
 }

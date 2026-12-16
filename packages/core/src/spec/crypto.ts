@@ -8,6 +8,8 @@ import {
     PBKDF2Params,
     RSASigningParams,
     RSAEncryptionParams,
+    MLDSAKeyParams,
+    MLDSASigningParams,
 } from "../crypto";
 import { Spec } from "./spec";
 
@@ -128,6 +130,133 @@ export function cryptoProviderSpec(provider: CryptoProvider): Spec {
             const { sigData, signature, publicKey } = fixtures.rsa;
             const verified = await provider.verify(publicKey, signature, sigData, new RSASigningParams());
             assert(verified, "Verify should return true");
+        });
+
+        // -------------------------------------------------------------------------
+        // ML-DSA (CRYSTALS-Dilithium / NIST FIPS 204) post-quantum signature tests
+        // These tests are skipped if the provider does not implement generateMLDSAKey.
+        // -------------------------------------------------------------------------
+
+        test("ML-DSA: generateMLDSAKey produces usable key pair (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey) {
+                console.log("  [skip] provider does not implement generateMLDSAKey");
+                return;
+            }
+            const params = new MLDSAKeyParams();
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(params);
+
+            // ML-DSA-65 public key: 1952 bytes; secret key: 4032 bytes (FIPS 204 Table 2)
+            assert(publicKey instanceof Uint8Array && publicKey.length === 1952,
+                `ML-DSA-65 public key should be 1952 bytes, got ${publicKey.length}`);
+            assert(privateKey instanceof Uint8Array && privateKey.length === 4032,
+                `ML-DSA-65 secret key should be 4032 bytes, got ${privateKey.length}`);
+        });
+
+        test("ML-DSA: sign and verify round-trip (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey || !provider.signMLDSA || !provider.verifyMLDSA) {
+                console.log("  [skip] provider does not implement ML-DSA operations");
+                return;
+            }
+            const keyParams = new MLDSAKeyParams();
+            const sigParams = new MLDSASigningParams();
+            const message = stringToBytes("Hello, post-quantum world!");
+
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(keyParams);
+            const signature = await provider.signMLDSA(privateKey, message, sigParams);
+
+            assert(signature instanceof Uint8Array && signature.length > 0, "Signature should be a non-empty Uint8Array");
+
+            const valid = await provider.verifyMLDSA(publicKey, signature, message, sigParams);
+            assert(valid === true, "Signature should verify successfully against the matching public key");
+        });
+
+        test("ML-DSA: tampered message is rejected (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey || !provider.signMLDSA || !provider.verifyMLDSA) {
+                console.log("  [skip] provider does not implement ML-DSA operations");
+                return;
+            }
+            const keyParams = new MLDSAKeyParams();
+            const sigParams = new MLDSASigningParams();
+            const message = stringToBytes("Authentic message");
+
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(keyParams);
+            const signature = await provider.signMLDSA(privateKey, message, sigParams);
+
+            const tampered = stringToBytes("Tampered message!!");
+            const valid = await provider.verifyMLDSA(publicKey, signature, tampered, sigParams);
+            assert(valid === false, "Verification against a tampered message must return false");
+        });
+
+        test("ML-DSA: tampered signature byte is rejected (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey || !provider.signMLDSA || !provider.verifyMLDSA) {
+                console.log("  [skip] provider does not implement ML-DSA operations");
+                return;
+            }
+            const keyParams = new MLDSAKeyParams();
+            const sigParams = new MLDSASigningParams();
+            const message = stringToBytes("Authentic message");
+
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(keyParams);
+            const signature = await provider.signMLDSA(privateKey, message, sigParams);
+
+            // Flip one byte in the middle of the signature
+            const corrupted = new Uint8Array(signature);
+            corrupted[Math.floor(corrupted.length / 2)] ^= 0xff;
+
+            const valid = await provider.verifyMLDSA(publicKey, corrupted, message, sigParams);
+            assert(valid === false, "Verification with a corrupted signature must return false");
+        });
+
+        test("ML-DSA: wrong public key is rejected (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey || !provider.signMLDSA || !provider.verifyMLDSA) {
+                console.log("  [skip] provider does not implement ML-DSA operations");
+                return;
+            }
+            const keyParams = new MLDSAKeyParams();
+            const sigParams = new MLDSASigningParams();
+            const message = stringToBytes("Authentic message");
+
+            const { privateKey } = await provider.generateMLDSAKey(keyParams);
+            const { publicKey: wrongPublicKey } = await provider.generateMLDSAKey(keyParams);
+
+            const signature = await provider.signMLDSA(privateKey, message, sigParams);
+            const valid = await provider.verifyMLDSA(wrongPublicKey, signature, message, sigParams);
+            assert(valid === false, "Verification with a wrong public key must return false");
+        });
+
+        test("ML-DSA: context domain-separation — wrong context is rejected (ml-dsa65)", async () => {
+            if (!provider.generateMLDSAKey || !provider.signMLDSA || !provider.verifyMLDSA) {
+                console.log("  [skip] provider does not implement ML-DSA operations");
+                return;
+            }
+            const keyParams = new MLDSAKeyParams();
+            const message = stringToBytes("Authentic message");
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(keyParams);
+
+            const sigParams = new MLDSASigningParams();
+            sigParams.context = stringToBytes("domain-A");
+            const signature = await provider.signMLDSA(privateKey, message, sigParams);
+
+            const wrongContextParams = new MLDSASigningParams();
+            wrongContextParams.context = stringToBytes("domain-B");
+            const valid = await provider.verifyMLDSA(publicKey, signature, message, wrongContextParams);
+            assert(valid === false, "Verification with a different context must return false");
+        });
+
+        test("ML-DSA: generateMLDSAKey produces usable key pair (ml-dsa87)", async () => {
+            if (!provider.generateMLDSAKey) {
+                console.log("  [skip] provider does not implement generateMLDSAKey");
+                return;
+            }
+            const params = new MLDSAKeyParams();
+            params.variant = "ml-dsa87";
+            const { privateKey, publicKey } = await provider.generateMLDSAKey(params);
+
+            // ML-DSA-87 public key: 2592 bytes; secret key: 4896 bytes (FIPS 204 Table 2)
+            assert(publicKey instanceof Uint8Array && publicKey.length === 2592,
+                `ML-DSA-87 public key should be 2592 bytes, got ${publicKey.length}`);
+            assert(privateKey instanceof Uint8Array && privateKey.length === 4896,
+                `ML-DSA-87 secret key should be 4896 bytes, got ${privateKey.length}`);
         });
     };
 }
