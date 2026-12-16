@@ -40,6 +40,30 @@ function hashToNode(name: string) {
     return name.replace("-", "").toLowerCase();
 }
 
+/**
+ * Minimum PBKDF2 iteration count enforced at the provider level.
+ * The core layer sets PBKDF2_ITER_DEFAULT = 1e6; we enforce a floor here
+ * so that any out-of-band call with a suspiciously low value is rejected
+ * before expensive key material is derived with inadequate work factor.
+ */
+const PBKDF2_MIN_ITERATIONS = 100_000;
+
+/**
+ * Allowed hash algorithm names (Web Crypto / Padloc convention).
+ * Only algorithms known-safe and implemented by Node's built-in crypto are
+ * accepted; unrecognised strings are rejected before they reach the native layer.
+ */
+const ALLOWED_HASH_ALGORITHMS = new Set(["sha1", "sha256", "sha384", "sha512"]);
+
+/**
+ * Allowed AES cipher algorithm identifiers.
+ * The algorithm name is combined with key-size and mode to form the OpenSSL
+ * cipher string (e.g. "aes-256-gcm"). Only known-safe AEAD modes are
+ * permitted; this prevents algorithm-confusion if an external algorithm
+ * string ever reaches the provider.
+ */
+const ALLOWED_AES_ALGORITHMS = new Set(["aes-gcm", "aes-ccm"]);
+
 export class NodeCryptoProvider implements CryptoProvider {
     async randomBytes(n: number) {
         return new Promise<Uint8Array>((resolve, reject) => {
@@ -55,6 +79,9 @@ export class NodeCryptoProvider implements CryptoProvider {
 
     async hash(input: Uint8Array, params: HashParams) {
         const alg = hashToNode(params.algorithm);
+        if (!ALLOWED_HASH_ALGORITHMS.has(alg)) {
+            throw new Err(ErrorCode.NOT_SUPPORTED, `Hash algorithm not permitted: ${params.algorithm}`);
+        }
         const hash = createHash(alg);
         hash.update(Buffer.from(input));
         return new Uint8Array(hash.digest());
@@ -69,6 +96,15 @@ export class NodeCryptoProvider implements CryptoProvider {
             case "HMAC":
                 return this.randomBytes(params.keySize / 8);
             case "RSA":
+                // Enforce a minimum RSA modulus length. RSAKeyParams hard-codes
+                // 2048 bits, but we also validate here in case a future caller
+                // supplies custom params.
+                if (params.modulusLength < 2048) {
+                    throw new Err(
+                        ErrorCode.INVALID_ENCRYPTION_PARAMS,
+                        `RSA modulus length ${params.modulusLength} is below the minimum of 2048 bits`
+                    );
+                }
                 return new Promise<{ privateKey: Uint8Array; publicKey: Uint8Array }>((resolve, reject) =>
                     generateKeyPair(
                         "rsa",
@@ -103,13 +139,23 @@ export class NodeCryptoProvider implements CryptoProvider {
     }
 
     async deriveKey(password: Uint8Array, params: PBKDF2Params): Promise<SymmetricKey> {
+        if (params.iterations < PBKDF2_MIN_ITERATIONS) {
+            throw new Err(
+                ErrorCode.INVALID_ENCRYPTION_PARAMS,
+                `PBKDF2 iteration count ${params.iterations} is below the minimum of ${PBKDF2_MIN_ITERATIONS}`
+            );
+        }
+        const hashAlg = hashToNode(params.hash);
+        if (!ALLOWED_HASH_ALGORITHMS.has(hashAlg)) {
+            throw new Err(ErrorCode.NOT_SUPPORTED, `PBKDF2 hash algorithm not permitted: ${params.hash}`);
+        }
         return new Promise<SymmetricKey>((resolve, reject) =>
             pbkdf2(
                 password,
                 params.salt,
                 params.iterations,
                 params.keySize / 8,
-                hashToNode(params.hash),
+                hashAlg,
                 (err, key) => {
                     if (err) {
                         reject(err);
@@ -206,9 +252,15 @@ export class NodeCryptoProvider implements CryptoProvider {
     }
 
     private async _encryptAES(key: AESKey, data: Uint8Array, params: AESEncryptionParams): Promise<Uint8Array> {
-        const [alg, mode] = params.algorithm.toLowerCase().split("-");
+        const algLower = params.algorithm.toLowerCase(); // e.g. "aes-gcm"
+        const parts = algLower.split("-"); // ["aes", "gcm"]
+        const cipherFamily = `${parts[0]}-${parts[1]}`; // "aes-gcm"
+        if (!ALLOWED_AES_ALGORITHMS.has(cipherFamily)) {
+            throw new Err(ErrorCode.INVALID_ENCRYPTION_PARAMS, `AES algorithm not permitted: ${params.algorithm}`);
+        }
         const authTagLength = params.tagSize / 8;
-        const cipher = createCipheriv(`${alg}-${params.keySize}-${mode}` as "aes-256-gcm", key, params.iv, {
+        const cipherName = `${parts[0]}-${params.keySize}-${parts[1]}` as "aes-256-gcm";
+        const cipher = createCipheriv(cipherName, key, params.iv, {
             authTagLength,
         } as any);
         cipher.setAAD(params.additionalData as Buffer);
@@ -220,13 +272,19 @@ export class NodeCryptoProvider implements CryptoProvider {
     }
 
     private async _decryptAES(key: AESKey, data: Uint8Array, params: AESEncryptionParams): Promise<Uint8Array> {
-        const [alg, mode] = params.algorithm.toLowerCase().split("-");
+        const algLower = params.algorithm.toLowerCase();
+        const parts = algLower.split("-");
+        const cipherFamily = `${parts[0]}-${parts[1]}`;
+        if (!ALLOWED_AES_ALGORITHMS.has(cipherFamily)) {
+            throw new Err(ErrorCode.INVALID_ENCRYPTION_PARAMS, `AES algorithm not permitted: ${params.algorithm}`);
+        }
         const authTagLength = params.tagSize / 8;
         const tagPos = data.length - authTagLength;
         const enc = data.slice(0, tagPos);
         const tag = data.slice(tagPos);
 
-        const cipher = createDecipheriv(`${alg}-${params.keySize}-${mode}` as "aes-256-gcm", key, params.iv, {
+        const cipherName = `${parts[0]}-${params.keySize}-${parts[1]}` as "aes-256-gcm";
+        const cipher = createDecipheriv(cipherName, key, params.iv, {
             authTagLength,
         } as any);
         cipher.setAAD(params.additionalData as Buffer);
@@ -234,7 +292,6 @@ export class NodeCryptoProvider implements CryptoProvider {
         try {
             return new Uint8Array(Buffer.concat([cipher.update(enc), cipher.final()]));
         } catch (e) {
-            console.error(e);
             throw new Err(ErrorCode.DECRYPTION_FAILED);
         }
     }
@@ -275,6 +332,9 @@ export class NodeCryptoProvider implements CryptoProvider {
 
     private async _signHMAC(key: HMACKey, data: Uint8Array, params: HMACParams): Promise<Uint8Array> {
         const hash = hashToNode(params.hash);
+        if (!ALLOWED_HASH_ALGORITHMS.has(hash)) {
+            throw new Err(ErrorCode.NOT_SUPPORTED, `HMAC hash algorithm not permitted: ${params.hash}`);
+        }
         const hmac = createHmac(hash, Buffer.from(key));
         hmac.update(Buffer.from(data));
         return new Uint8Array(hmac.digest());
@@ -291,7 +351,11 @@ export class NodeCryptoProvider implements CryptoProvider {
     }
 
     private _signRSA(key: RSAPrivateKey, data: Uint8Array, params: RSASigningParams) {
-        const sig = sign(hashToNode(params.hash), Buffer.from(data), {
+        const hashAlg = hashToNode(params.hash);
+        if (!ALLOWED_HASH_ALGORITHMS.has(hashAlg)) {
+            throw new Err(ErrorCode.NOT_SUPPORTED, `RSA-PSS hash algorithm not permitted: ${params.hash}`);
+        }
+        const sig = sign(hashAlg, Buffer.from(data), {
             key: Buffer.from(key),
             type: "pkcs8",
             format: "der",
@@ -304,8 +368,12 @@ export class NodeCryptoProvider implements CryptoProvider {
     }
 
     private _verifyRSA(key: RSAPublicKey, signature: Uint8Array, data: Uint8Array, params: RSASigningParams) {
+        const hashAlg = hashToNode(params.hash);
+        if (!ALLOWED_HASH_ALGORITHMS.has(hashAlg)) {
+            throw new Err(ErrorCode.NOT_SUPPORTED, `RSA-PSS hash algorithm not permitted: ${params.hash}`);
+        }
         return verify(
-            hashToNode(params.hash),
+            hashAlg,
             Buffer.from(data),
             {
                 key: Buffer.from(key),

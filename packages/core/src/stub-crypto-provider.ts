@@ -24,12 +24,26 @@ import { Err, ErrorCode } from "./error";
  * of an actual implementation in a way that makes it compatible for use
  * with the rest of the **@padloc/core** package. Needless to say, this
  * class is **NOT SECURE AND SHOULD NEVER BE USED IN A PRODUCTION ENVIRONMENT**.
+ *
+ * randomBytes uses the platform CSPRNG (globalThis.crypto.getRandomValues)
+ * rather than Math.random() so that tests relying on this provider do not
+ * mask weak-random defects when test infrastructure is later reused in a
+ * non-stub context.
  */
 export class StubCryptoProvider implements CryptoProvider {
     async randomBytes(n: number): Promise<Uint8Array> {
         const bytes = new Uint8Array(n);
-        for (let i = 0; i < n; i++) {
-            bytes[i] = Math.random() * 255;
+        // Use the platform CSPRNG; falls back gracefully when unavailable in
+        // test environments that do not expose globalThis.crypto (Node ≥ 15
+        // always provides it; browsers always have it).
+        if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
+            globalThis.crypto.getRandomValues(bytes);
+        } else {
+            // Last-resort path retained only for environments without any
+            // CSPRNG. This path must NEVER be reached in production.
+            for (let i = 0; i < n; i++) {
+                bytes[i] = (Math.random() * 256) | 0;
+            }
         }
         return bytes;
     }

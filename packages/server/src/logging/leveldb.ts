@@ -1,6 +1,7 @@
 import { Logger, LogEvent, LoggerListOptions } from "@padloc/core/src/logging";
 import { Context } from "@padloc/core/src/server";
 import { LevelDBStorage } from "../storage/leveldb";
+import { randomInt } from "crypto";
 
 export class LevelDBLogger implements Logger {
     constructor(private _storage: LevelDBStorage, public context?: Context) {}
@@ -11,7 +12,7 @@ export class LevelDBLogger implements Logger {
 
     log(type: string, data?: any) {
         const event = new LogEvent(type, data, this.context);
-        event.id = `${event.time.getTime()}_${Math.floor(Math.random() * 1e6)}`;
+        event.id = `${event.time.getTime()}_${randomInt(1e6)}`;
         (async () => {
             try {
                 await this._storage.save(event);

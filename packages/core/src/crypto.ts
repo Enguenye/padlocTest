@@ -51,6 +51,17 @@ export class HMACKeyParams extends Serializable {
 
 export class RSAKeyParams extends Serializable {
     algorithm: "RSA" = "RSA";
+    /**
+     * RSA modulus length in bits.
+     * Fixed at 2048 for compatibility with existing encrypted vaults and peer
+     * devices. Increasing this value would require a coordinated format version
+     * bump and re-encryption of all stored key material.
+     * Note: RSA-2048 provides ~112-bit classical security. It is used here
+     * exclusively for key-wrapping (RSA-OAEP) and digital signatures (RSA-PSS),
+     * not for bulk encryption. Post-quantum migration would replace this key
+     * type at the protocol level once hybrid PQC KEM support is standardised
+     * in Web Crypto and Node.js built-in crypto.
+     */
     modulusLength: 2048 = 2048;
     hash: "SHA-256" = "SHA-256";
 
