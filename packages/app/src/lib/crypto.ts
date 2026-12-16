@@ -116,17 +116,21 @@ export class WebCryptoProvider implements CryptoProvider {
     }
 
     async timingSafeEqual(a: Uint8Array, b: Uint8Array): Promise<boolean> {
+        // HMAC-based timing-safe comparison: sign both values under a random one-time
+        // key so that an attacker who can observe timing on the final comparison cannot
+        // learn anything about `a` or `b`.  Using XOR-accumulation in the final loop
+        // avoids any early-exit branch that could leak timing information.
         const compareKey = await this.generateKey(new HMACKeyParams());
         const hmacA = await this.sign(compareKey, a, new HMACParams());
         const hmacB = await this.sign(compareKey, b, new HMACParams());
 
-        let match = true;
-
+        // XOR accumulate — no early exit
+        let diff = 0;
         for (let i = 0; i < hmacA.length; i++) {
-            match = match && hmacA[i] === hmacB[i];
+            diff |= hmacA[i] ^ hmacB[i];
         }
 
-        return hmacA.length === hmacB.length && match;
+        return hmacA.length === hmacB.length && diff === 0;
     }
 
     private async _encryptAES(key: AESKey, data: Uint8Array, params: AESEncryptionParams): Promise<Uint8Array> {

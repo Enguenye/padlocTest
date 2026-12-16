@@ -10,6 +10,7 @@ import { Storage } from "@padloc/core/src/storage";
 import { ErrorCode } from "@padloc/core/src/error";
 import { Config, ConfigParam } from "@padloc/core/src/config";
 import { createServer, IncomingMessage, ServerResponse } from "http";
+import { timingSafeEqual } from "crypto";
 import { readBody } from "@padloc/server/src/transport/http";
 import { AccountID } from "@padloc/core/src/account";
 
@@ -317,7 +318,14 @@ export class ApiProvisioner extends BasicProvisioner {
             let authHeader = httpReq.headers["authorization"];
             authHeader = Array.isArray(authHeader) ? authHeader[0] : authHeader;
             const apiKeyMatch = authHeader?.match(/^Bearer (.+)$/);
-            if (!apiKeyMatch || apiKeyMatch[1] !== this.config.apiKey) {
+            // Constant-time comparison to prevent timing side-channel on the API key.
+            // Buffer lengths must match before timingSafeEqual is called.
+            const suppliedKey = apiKeyMatch ? apiKeyMatch[1] : "";
+            const expectedKey = this.config.apiKey;
+            const bufA = Buffer.from(suppliedKey);
+            const bufB = Buffer.from(expectedKey);
+            const keysMatch = bufA.length === bufB.length && require("crypto").timingSafeEqual(bufA, bufB);
+            if (!apiKeyMatch || !keysMatch) {
                 httpRes.statusCode = 401;
                 httpRes.end();
                 return;

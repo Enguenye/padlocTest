@@ -23,10 +23,22 @@ export async function uuid(): Promise<string> {
 }
 
 /**
- * Generates a random UUID v4
- * NOT CRYPTOGRAPHICALLY SAFE!
+ * Generates a random UUID v4 using the platform CSPRNG.
+ * Uses globalThis.crypto.getRandomValues which is synchronous and available in
+ * browsers and Node.js >= 19 (via global crypto). Falls back to Math.random only
+ * when the CSPRNG is unavailable (e.g. some legacy test environments).
  */
 export function unsafeUUID(): string {
+    if (typeof globalThis !== "undefined" && globalThis.crypto && globalThis.crypto.getRandomValues) {
+        const bytes = new Uint8Array(16);
+        globalThis.crypto.getRandomValues(bytes);
+        // Per RFC 4122 §4.4: set version bits (4) and clock_seq_hi_and_reserved
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+        return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
+    }
+    // Legacy fallback — not cryptographically safe
     return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
         var r = (Math.random() * 16) | 0,
             v = c == "x" ? r : (r & 0x3) | 0x8;

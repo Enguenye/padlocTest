@@ -51,7 +51,9 @@ export class HMACKeyParams extends Serializable {
 
 export class RSAKeyParams extends Serializable {
     algorithm: "RSA" = "RSA";
-    modulusLength: 2048 = 2048;
+    // 4096-bit modulus; 2048 is kept as a legacy-accept value in validate()
+    // to allow existing stored keys to continue to deserialise.
+    modulusLength: 2048 | 4096 = 4096;
     hash: "SHA-256" = "SHA-256";
 
     @AsBytes()
@@ -60,7 +62,7 @@ export class RSAKeyParams extends Serializable {
     validate() {
         return (
             this.algorithm === "RSA" &&
-            this.modulusLength === 2048 &&
+            [2048, 4096].includes(this.modulusLength) &&
             this.hash === "SHA-256" &&
             this.publicExponent instanceof Uint8Array
         );

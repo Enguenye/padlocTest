@@ -490,17 +490,23 @@ export function concatBytes(arrs: Uint8Array[], delimiter?: number): Uint8Array 
     return res;
 }
 
-/** Checks two byte arrays for equality */
+/**
+ * Checks two byte arrays for equality in constant time.
+ *
+ * Uses XOR-accumulation to prevent early-exit timing side-channels.
+ * Length is checked first (the length of both inputs is not secret in
+ * this codebase's usages), and the loop always runs for `a.length`
+ * iterations regardless of content differences.
+ */
 export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
     if (a.length !== b.length) {
         return false;
     }
 
+    let diff = 0;
     for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) {
-            return false;
-        }
+        diff |= a[i] ^ b[i];
     }
 
-    return true;
+    return diff === 0;
 }
